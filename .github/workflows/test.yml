@@ -31,19 +31,32 @@ jobs:
           go-version: stable
       - uses: actions/checkout@v4
 
-      - uses: conda-incubator/setup-miniconda@v3
-        with:
-          auto-activate-base: true
-          auto-update-conda: false
-
+      # go-faiss needs the FAISS C API (faiss/c_api headers + libfaiss_c).
+      # conda-forge's faiss-cpu 1.14.3 no longer ships either, so build FAISS
+      # from source with -DFAISS_ENABLE_C_API=ON.
       - name: Install FAISS
-        shell: bash -el {0}
+        env:
+          FAISS_VERSION: 1.14.3
         run: |
-          conda install -c pytorch -c conda-forge faiss-cpu=1.14.3
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake libopenblas-dev
+          curl -sL -o faiss.tar.gz "https://github.com/facebookresearch/faiss/archive/refs/tags/v${FAISS_VERSION}.tar.gz"
+          tar xzf faiss.tar.gz
+          cmake -S "faiss-${FAISS_VERSION}" -B faiss-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON \
+            -DFAISS_ENABLE_GPU=OFF \
+            -DFAISS_ENABLE_C_API=ON \
+            -DFAISS_ENABLE_PYTHON=OFF \
+            -DBUILD_TESTING=OFF \
+            -DFAISS_OPT_LEVEL=generic
+          cmake --build faiss-build -j"$(nproc)" --target faiss faiss_c
+          sudo cmake --install faiss-build
+          sudo ldconfig
           {
-            echo "CGO_CFLAGS=-I$CONDA_PREFIX/include"
-            echo "CGO_LDFLAGS=-L$CONDA_PREFIX/lib"
-            echo "LD_LIBRARY_PATH=$CONDA_PREFIX/lib:/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            echo "CGO_CFLAGS=-I/usr/local/include"
+            echo "CGO_LDFLAGS=-L/usr/local/lib"
+            echo "LD_LIBRARY_PATH=/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           } >> "$GITHUB_ENV"
 
       - name: Download ONNX Runtime
