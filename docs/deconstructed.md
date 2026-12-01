@@ -7,7 +7,7 @@
 ```
                   ┌────────────────────────┐
                   │    CLI Entry Points    │ (cmd/grokdocs/)
-                  │ init | sync | search  │
+                  │ init | sync | search   │
                   └───────────┬────────────┘
                               │
                               ▼
@@ -122,6 +122,20 @@ CLI flags (e.g. `--collection`, `--concurrency`, `--prune`) override collection-
 * `Execute()` (line 42) — calls `rootCmd.Execute()`, exits on error.
 
 * `init()` (line 49) — registers `--project`, `--verbose`, `--log-format` flags.
+
+Note: `root.go` only bootstraps the root command and shared persistent flags. Each subcommand lives in its own file and registers itself with `rootCmd.AddCommand(...)` from that file's `init()`:
+
+| File | Registers |
+| --- | --- |
+| `init.go` | `grokdocs init` (`initCmd`) |
+| `search.go` | `grokdocs search [query]` (`searchCmd`) |
+| `embed.go` | `grokdocs embed` (`embedCmd`) |
+| `files.go` | `grokdocs files` (`filesCmd`) |
+| `sync.go` | `grokdocs sync` (`syncCmd`) |
+| `status.go` | `grokdocs stats` (`statusCmd`) and its child `grokdocs stats root` (`statusRootCmd`) |
+| `version.go` | `grokdocs version` (`versionCmd`) |
+
+Files with `//go:build onnx` do not add commands; their `init()` swaps in implementations (`search_onnx.go` sets `semanticSearchFn`, `embed_onnx.go` sets `embedCollectionFn`/`pruneOrphansFn`).
 
 ### Search Command — `cmd/grokdocs/search.go`
 
