@@ -27,7 +27,7 @@ jobs:
             goarch: amd64
             label: linux-amd64
 
-          - os: ubuntu-latest
+          - os: ubuntu-24.04-arm
             goos: linux
             goarch: arm64
             label: linux-arm64
@@ -52,48 +52,42 @@ jobs:
           go-version: "1.25"
           check-latest: true
 
-      - uses: conda-incubator/setup-miniconda@v4
-        if: runner.os == 'Linux' && matrix.goarch == 'amd64'
-        with:
-          auto-activate: true
-          auto-update-conda: false
-
-      - name: Install system dependencies (Linux amd64)
-        if: runner.os == 'Linux' && matrix.goarch == 'amd64'
-        shell: bash -el {0}
+      # go-faiss needs the FAISS C API (faiss/c_api headers + libfaiss_c), and
+      # go-embed needs libonnxruntime. conda-forge's faiss-cpu 1.14.3 ships
+      # neither C API artifact, and the onnxruntime 1.27.0 GitHub release asset
+      # no longer resolves, so build FAISS from source and take the runtime
+      # from the PyPI wheel.
+      - name: Install system dependencies (Linux)
+        if: runner.os == 'Linux'
+        env:
+          FAISS_VERSION: 1.14.3
+          ONNX_RUNTIME_VERSION: 1.32.0
         run: |
-          conda install -c pytorch -c conda-forge faiss-cpu=1.14.3
-          {
-            echo "CGO_CFLAGS=-I$CONDA_PREFIX/include"
-            echo "CGO_LDFLAGS=-L$CONDA_PREFIX/lib"
-          } >> "$GITHUB_ENV"
-          curl -sLO https://github.com/microsoft/onnxruntime/releases/download/v1.27.0/onnxruntime-linux-x64-1.27.0.tgz
-          tar xzf onnxruntime-linux-x64-1.27.0.tgz
-          sudo cp onnxruntime-linux-x64-1.27.0/lib/libonnxruntime* /usr/local/lib/
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake libopenblas-dev python3-venv
+          curl -sL -o faiss.tar.gz "https://github.com/facebookresearch/faiss/archive/refs/tags/v${FAISS_VERSION}.tar.gz"
+          tar xzf faiss.tar.gz
+          cmake -S "faiss-${FAISS_VERSION}" -B faiss-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON \
+            -DFAISS_ENABLE_GPU=OFF \
+            -DFAISS_ENABLE_C_API=ON \
+            -DFAISS_ENABLE_PYTHON=OFF \
+            -DBUILD_TESTING=OFF \
+            -DFAISS_OPT_LEVEL=generic
+          cmake --build faiss-build -j"$(nproc)" --target faiss faiss_c
+          sudo cmake --install faiss-build
+          python3 -m venv "$RUNNER_TEMP/ort"
+          "$RUNNER_TEMP/ort/bin/python" -m pip install --no-cache-dir "onnxruntime==${ONNX_RUNTIME_VERSION}"
+          capi="$("$RUNNER_TEMP/ort/bin/python" -c 'import onnxruntime, os; print(os.path.join(os.path.dirname(onnxruntime.__file__), "capi"))')"
+          sudo cp "$capi"/libonnxruntime.so.[0-9]* /usr/local/lib/
+          sudo ln -sf "$(basename "$(ls "$capi"/libonnxruntime.so.[0-9]* | head -1)")" /usr/local/lib/libonnxruntime.so
           sudo ln -sf libonnxruntime.so /usr/local/lib/onnxruntime.so
           sudo ldconfig
-
-      - uses: conda-incubator/setup-miniconda@v4
-        if: runner.os == 'Linux' && matrix.goarch == 'arm64'
-        with:
-          auto-activate: true
-          auto-update-conda: false
-
-      - name: Install system dependencies (Linux arm64)
-        if: runner.os == 'Linux' && matrix.goarch == 'arm64'
-        shell: bash -el {0}
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-aarch64-linux-gnu libc6-dev-arm64-cross
-          # Install arm64 FAISS via conda into a separate prefix
-          CONDA_SUBDIR=linux-aarch64 conda install -c pytorch -c conda-forge -p /tmp/faiss-arm64 --copy faiss-cpu=1.14.3 -y
-          curl -sLO https://github.com/microsoft/onnxruntime/releases/download/v1.27.0/onnxruntime-linux-arm64-1.27.0.tgz
-          sudo tar xzf onnxruntime-linux-arm64-1.27.0.tgz -C /usr/aarch64-linux-gnu --strip-components=1 \
-            --wildcards '*/include/*' '*/lib/libonnxruntime*'
           {
-            echo "CGO_CFLAGS=-I/tmp/faiss-arm64/include -I/usr/aarch64-linux-gnu/include"
-            echo "CGO_LDFLAGS=-L/tmp/faiss-arm64/lib -L/usr/aarch64-linux-gnu/lib"
-            echo "CC=aarch64-linux-gnu-gcc"
+            echo "CGO_CFLAGS=-I/usr/local/include"
+            echo "CGO_LDFLAGS=-L/usr/local/lib"
+            echo "LD_LIBRARY_PATH=/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           } >> "$GITHUB_ENV"
 
       - name: Install system dependencies (macOS)
