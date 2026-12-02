@@ -59,13 +59,22 @@ jobs:
             echo "LD_LIBRARY_PATH=/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           } >> "$GITHUB_ENV"
 
-      - name: Download ONNX Runtime
+      # The GitHub release asset for 1.27.0 is no longer downloadable (the
+      # tarball comes back as an HTML 404 page), so pull the shared library
+      # from the PyPI wheel instead - same binaries, version-pinned.
+      - name: Install ONNX Runtime
+        env:
+          ONNX_RUNTIME_VERSION: 1.32.0
         run: |
-          curl -sLO https://github.com/microsoft/onnxruntime/releases/download/v1.27.0/onnxruntime-linux-x64-1.27.0.tgz
-          tar xzf onnxruntime-linux-x64-1.27.0.tgz
-          sudo cp onnxruntime-linux-x64-1.27.0/lib/libonnxruntime* /usr/local/lib/
+          sudo apt-get install -y --no-install-recommends python3-venv
+          python3 -m venv "$RUNNER_TEMP/ort"
+          "$RUNNER_TEMP/ort/bin/python" -m pip install --no-cache-dir "onnxruntime==${ONNX_RUNTIME_VERSION}"
+          capi="$("$RUNNER_TEMP/ort/bin/python" -c 'import onnxruntime, os; print(os.path.join(os.path.dirname(onnxruntime.__file__), "capi"))')"
+          sudo cp "$capi"/libonnxruntime.so.[0-9]* /usr/local/lib/
+          sudo ln -sf "$(basename "$(ls "$capi"/libonnxruntime.so.[0-9]* | head -1)")" /usr/local/lib/libonnxruntime.so
           sudo ln -sf libonnxruntime.so /usr/local/lib/onnxruntime.so
           sudo ldconfig
+          ls -l /usr/local/lib/libonnxruntime.so
 
       - name: Unit tests with coverage
         run: go test -tags "fts5 onnx" -coverprofile=coverage.out ./...
