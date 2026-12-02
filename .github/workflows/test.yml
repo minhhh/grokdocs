@@ -13,10 +13,10 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: stable
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Unit tests
         run: go test -tags fts5 ./...
@@ -26,10 +26,10 @@ jobs:
     needs: test
     environment: production
     steps:
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: stable
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # go-faiss needs the FAISS C API (faiss/c_api headers + libfaiss_c).
       # conda-forge's faiss-cpu 1.14.3 no longer ships either, so build FAISS
