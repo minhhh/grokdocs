@@ -45,17 +45,17 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.25"
           check-latest: true
 
-      - uses: conda-incubator/setup-miniconda@v3
+      - uses: conda-incubator/setup-miniconda@v4
         if: runner.os == 'Linux' && matrix.goarch == 'amd64'
         with:
-          auto-activate-base: true
+          auto-activate: true
           auto-update-conda: false
 
       - name: Install system dependencies (Linux amd64)
@@ -73,10 +73,10 @@ jobs:
           sudo ln -sf libonnxruntime.so /usr/local/lib/onnxruntime.so
           sudo ldconfig
 
-      - uses: conda-incubator/setup-miniconda@v3
+      - uses: conda-incubator/setup-miniconda@v4
         if: runner.os == 'Linux' && matrix.goarch == 'arm64'
         with:
-          auto-activate-base: true
+          auto-activate: true
           auto-update-conda: false
 
       - name: Install system dependencies (Linux arm64)
@@ -115,7 +115,7 @@ jobs:
             ./cmd/grokdocs
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: grokdocs-${{ matrix.label }}
           path: grokdocs-${{ matrix.label }}
@@ -125,9 +125,9 @@ jobs:
     needs: release
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: grokdocs-*
           merge-multiple: true
@@ -137,7 +137,7 @@ jobs:
           awk '/^## \[/{if (found) exit; found=1; next} found && /^## \[/{exit} found{print}' CHANGELOG.md > release-notes.md
 
       - name: Create release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           body_path: release-notes.md
           files: |
