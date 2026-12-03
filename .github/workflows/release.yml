@@ -20,6 +20,7 @@ permissions:
 jobs:
   release:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
@@ -32,7 +33,9 @@ jobs:
             goarch: arm64
             label: linux-arm64
 
-          - os: macos-latest
+          # brew only has arm64 formulae on the arm64 runners, so the x86_64
+          # build needs an Intel runner.
+          - os: macos-15-intel
             goos: darwin
             goarch: amd64
             label: darwin-amd64
