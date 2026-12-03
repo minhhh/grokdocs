@@ -46,7 +46,7 @@ When asked to implement a feature or a fix:
    reviewer pr review <n> --approve -b "..."
    ```
 
-   The ruleset requires one approving review on `main`, so this approval is what lets the PR merge. The review actor is the GitHub App, not your account, which is why it can approve a PR you authored. GitHub counts an approval toward a required review only when the reviewer has write access to the repo, so the App must be set to `Contents: write` even though it never commits and never pushes. With `Contents: read` the review is recorded and the merge box still says review required. Approve only once every comment and change request is addressed. A nit does not need a change request: put it in the approval body (a typo, a name, a test message) and approve in the same pass. Use `--request-changes` when the PR must change before it merges, and approve on the re-review after the fix
+   The ruleset requires one approving review on `main`. The review actor is the GitHub App, not your account, which is why it can approve a PR you authored. Its `Contents` permission is `read`, and GitHub counts an approval toward a required review only from an actor with write access, so the bot's approval is recorded and displayed as approved while the merge box still says review required. Leave the permission at `read`: a compromised key for a read-only App cannot push code. That means the owner merges with the admin bypass the ruleset grants, and the bot's approval is a second look rather than the thing that unblocks the merge. Approve only once every comment and change request is addressed. A nit does not need a change request: put it in the approval body (a typo, a name, a test message) and approve in the same pass. Use `--request-changes` when the PR must change before it merges, and approve on the re-review after the fix
 7. Report back the worktree path, the branch, and the PR URL. Those three are what the user needs to look at the work
 8. After the PR merges, remove the worktree from the main checkout: `worktree rm fts-rank-tiebreak`
 
@@ -55,7 +55,7 @@ Do not use a worktree for reading. Answering a question, grepping the code, or r
 The rules that permissions do not enforce, so they are discipline:
 
 - Never commit as the implementer in the main checkout, and never push `main` from a worktree. The ruleset's admin bypass applies to your PAT, so it will not stop you
-- Never let the reviewer role commit. Its `Contents: write` exists only so GitHub counts the approval, so a commit from that identity breaks the one thing the split is for
+- Never let the reviewer role commit. Its repository access is read-only and stays that way, so the review can never become pushed code
 - Never approve a PR before its review comments are addressed. An approval past an open change request is the one way this gate stops meaning anything, since the owner can bypass the gate anyway
 - Both wrappers read secrets from `$HOME`, so they behave the same in every worktree. Do not copy a key or a PAT into a repo, and do not add them to a worktree
 - Do not patch a helper from inside this repo. `worktree`, `implementer` and `reviewer` are installed in `~/.local/bin` and maintained outside this repo, so a helper change in a task branch makes the PR unreviewable
@@ -78,6 +78,6 @@ The tag changes which files exist, so a `go vet` or `go test` without tags compi
 
 ## Guardrails
 
-- `sync` reads source files and writes to the index. The one `os.Remove` in the tree drops the embed pid file (`cmd/grokdocs/embed.go`), so nothing in the indexing path deletes a user file
+- `sync` reads source files and writes to the index. The only `os.Remove` in non-test code drops the embed pid file (`cmd/grokdocs/embed.go`); the ingest tests remove their own fixtures. Nothing in the indexing path deletes a user file
 - A file that no parser claims is skipped with a warning, but an error out of `ingestFile` aborts the whole sync (`internal/ingest/ingest.go`). A change to that loop decides whether one bad file stops the run
 - Files behind `//go:build onnx` do not compile in the default test run. Run both tag sets before claiming a change is tested
