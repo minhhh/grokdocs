@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Fixed
-- The Unigram tokenizer no longer lets the unknown-rune fallback overwrite a better segmentation that ends at the same position. Words that exist as a single piece, such as `▁hello`, were being split into the boundary marker plus unknown tokens.
+- The Unigram tokenizer no longer lets the unknown-rune fallback overwrite a better segmentation that ends at the same position. Words that exist as a single piece, such as `▁hello`, were being split into the boundary marker plus unknown tokens. Vectors written by the previous tokenizer stay as they are, so run `grokdocs embed --rebuild` to re-embed existing chunks.
 
 ## [0.0.1] - 2026-06-22
 ### Added

@@ -243,8 +243,8 @@ func (t *UnigramTokenizer) viterbi(input string) []int32 {
 			}
 		}
 		if !triedAny {
-			// No token ends at i, so the only continuation is one unknown rune.
-			// Compare rather than assign: back[i+1] may already hold a better
+			// No token starts at i, so the only continuation is one unknown rune.
+			// Compare rather than assign: dp[i+1] may already hold a better
 			// segmentation that started earlier and ends at the same position.
 			candidate := dp[i] + t.unkScore
 			if candidate > dp[i+1] {
