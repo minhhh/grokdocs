@@ -14,11 +14,7 @@ var initCmd = &cobra.Command{
 	Short: "Initialize workspace configuration",
 	Long:  `Generates a default config.yaml configuration file inside the .grokdocs folder at the project root.`,
 	Run: func(cmd *cobra.Command, args []string) {
-		startDir := projectPath
-		if startDir == "" {
-			startDir = DefaultStartDir
-		}
-		if err := runInit(startDir); err != nil {
+		if err := runInit(projectPath); err != nil {
 			os.Exit(1)
 		}
 	},
