@@ -24,7 +24,7 @@ var (
 	embedAll         bool
 	embedCollection  string
 	embedConcurrency int
-	embedPrune       bool
+	embedNoPrune     bool
 	embedRebuild     bool
 )
 
@@ -194,7 +194,7 @@ func runEmbed(startDir string) error {
 		return ctx.Err()
 	}
 
-	if !embedPrune {
+	if embedNoPrune {
 		return nil
 	}
 
@@ -266,7 +266,7 @@ func init() {
 	embedCmd.Flags().BoolVar(&embedAll, "all", false, "Embed all configured collections")
 	embedCmd.Flags().StringVarP(&embedCollection, "collection", "c", "", "Embed only the specified collection")
 	embedCmd.Flags().IntVar(&embedConcurrency, "concurrency", 1, "Number of chunks to embed concurrently")
-	embedCmd.Flags().BoolVar(&embedPrune, "prune", true, "Remove orphaned vectors after embedding")
+	embedCmd.Flags().BoolVar(&embedNoPrune, "no-prune", false, "Keep orphaned vectors after embedding")
 	embedCmd.Flags().BoolVar(&embedRebuild, "rebuild", false, "Clear and re-embed all chunks")
 	rootCmd.AddCommand(embedCmd)
 }

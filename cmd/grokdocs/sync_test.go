@@ -39,7 +39,7 @@ func TestRunSync_DefaultCollection(t *testing.T) {
 	syncCollection = ""
 	syncAll = false
 	syncConcurrency = 1
-	syncPrune = true
+	syncNoPrune = false
 	t.Cleanup(func() { syncCollection = ""; syncAll = false })
 
 	err := runSync(root)
@@ -55,7 +55,7 @@ func TestRunSync_NamedCollection(t *testing.T) {
 	syncCollection = "default"
 	syncAll = false
 	syncConcurrency = 1
-	syncPrune = true
+	syncNoPrune = false
 	t.Cleanup(func() { syncCollection = "" })
 
 	err := runSync(root)
@@ -71,7 +71,7 @@ func TestRunSync_AllCollections(t *testing.T) {
 	syncCollection = ""
 	syncAll = true
 	syncConcurrency = 1
-	syncPrune = true
+	syncNoPrune = false
 	t.Cleanup(func() { syncAll = false })
 
 	err := runSync(root)
@@ -86,7 +86,7 @@ func TestRunSync_InvalidConcurrency(t *testing.T) {
 	syncConcurrency = 0
 	syncCollection = ""
 	syncAll = false
-	syncPrune = false
+	syncNoPrune = true
 	t.Cleanup(func() { syncConcurrency = 1 })
 
 	err := runSync(root)
