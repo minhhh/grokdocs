@@ -72,7 +72,7 @@ Default exclude list (`defaultExcludeList` in `ingest.go:63`) uses bare names to
 
 ### CLI Parameter Precedence
 
-CLI flags (e.g. `--collection`, `--concurrency`, `--prune`) override collection-specific config values defined in `.grokdocs/config.yaml`.
+CLI flags (e.g. `--collection`, `--concurrency`, `--no-prune`) override collection-specific config values defined in `.grokdocs/config.yaml`.
 
 * The configuration defaults to a single collection named `"default"`, targeting the `docs/` folder, including `*.md`, `*.go`, and `*.py`.
 
@@ -174,7 +174,7 @@ Files with `//go:build onnx` do not add commands; their `init()` swaps in implem
      -> Fetch SQLite chunk IDs and text content of new/modified chunks.
      -> Generate embeddings via ONNX model and add vectors with chunk.id as FAISS label.
      -> Record vectorized status in SQLite `chunk_vectors` table.
-4. If --prune is enabled:
+4. If --no-prune is not set (pruning is enabled by default):
      -> Delete orphaned file records, document records, and their FAISS vector entries.
 ```
 
