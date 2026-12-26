@@ -18,7 +18,7 @@ import (
 	var (
 		syncAll         bool
 		syncCollection  string
-		syncPrune       bool
+		syncNoPrune     bool
 		syncConcurrency int
 	)
 
@@ -111,7 +111,7 @@ func runSync(startDir string) error {
 			}
 		}()
 
-		result, err := ingest.SyncCollection(proj, coll, progress, syncPrune, syncConcurrency)
+		result, err := ingest.SyncCollection(proj, coll, progress, !syncNoPrune, syncConcurrency)
 		progress.Close()
 		wg.Wait()
 
@@ -150,7 +150,7 @@ var syncCmd = &cobra.Command{
 func init() {
 	syncCmd.Flags().BoolVar(&syncAll, "all", false, "Synchronize all configured collections")
 	syncCmd.Flags().StringVarP(&syncCollection, "collection", "c", "", "Synchronize only the specified collection")
-	syncCmd.Flags().BoolVar(&syncPrune, "prune", true, "Remove orphaned file records (files deleted from disk since last sync)")
+	syncCmd.Flags().BoolVar(&syncNoPrune, "no-prune", false, "Keep orphaned file records (files deleted from disk since last sync)")
 	syncCmd.Flags().IntVar(&syncConcurrency, "concurrency", 1, "Number of files to process concurrently")
 	rootCmd.AddCommand(syncCmd)
 }

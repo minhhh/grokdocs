@@ -27,7 +27,7 @@ func TestRunEmbed_OnnxUnavailable(t *testing.T) {
 	embedConcurrency = 1
 	embedAll = false
 	embedCollection = ""
-	embedPrune = false
+	embedNoPrune = true
 	embedRebuild = false
 	embedCollectionFn = nil
 
@@ -42,7 +42,7 @@ func TestRunEmbed_WithCollection(t *testing.T) {
 	embedConcurrency = 1
 	embedAll = false
 	embedCollection = "default"
-	embedPrune = false
+	embedNoPrune = true
 	embedRebuild = false
 	embedCollectionFn = nil
 	t.Cleanup(func() { embedCollection = "" })

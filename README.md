@@ -244,7 +244,7 @@ Scan folders and synchronize files into SQLite and the FAISS index.
   (mutually exclusive with `--collection`)
 
 | `-c, --collection <name>` | `string` | `""` | Synchronize only the specified collection |
-| `--prune` | `bool` | `true` | Remove orphaned file records (files deleted since last sync) |
+| `--no-prune` | `bool` | `false` | Keep orphaned file records (files deleted since last sync) |
 | `--concurrency <n>` | `int` | `1` | Number of files to process concurrently |
 
 ### `grokdocs embed`
@@ -259,7 +259,7 @@ Compute and store vector embeddings for chunks missing them, and optionally prun
 
 | `-c, --collection <name>` | `string` | `""` | Embed only the specified collection |
 | `--concurrency <n>` | `int` | `1` | Number of chunks to embed concurrently |
-| `--prune` | `bool` | `true` | Remove orphaned vectors after embedding |
+| `--no-prune` | `bool` | `false` | Keep orphaned vectors after embedding |
 | `--rebuild` | `bool` | `false` | Clear and re-embed all chunks |
 
 Requires compilation with `-tags onnx`.
