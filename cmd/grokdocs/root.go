@@ -11,7 +11,7 @@ import (
 const DefaultStartDir = "."
 
 // version is set at build time via ldflags.
-var version = "0.0.1"
+var version = "0.0.2"
 
 var (
 	projectPath string
