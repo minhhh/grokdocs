@@ -122,9 +122,11 @@ This PRD covers two independent improvements:
       for each row `b` in `[0, B)`, sum `data[b*seqLen*hiddenDim + s*hiddenDim + h]` over positions where
       `attentionMask[b*seqLen + s] == 1`, divide by that row's non-zero mask count, then call `l2Normalize` on row `b`.
   - **ONNX Runtime threading and buffer reuse** ([embed.go](../internal/embed/embed.go)):
-    - Configure `SetIntraOpNumThreads` explicitly instead of passing `0` blindly (e.g., tune against `runtime.NumCPU()`
-      for single-session batched inference, and keep `SetInterOpNumThreads(1)` with `ExecutionModeSequential`). Make
-      the choice explicit and documented so `--concurrency` and intra-op threads do not oversubscribe cores.
+    - Configure `SetIntraOpNumThreads` explicitly instead of passing `0` blindly (default `runtime.NumCPU()` for the
+      single batched session, with `SetInterOpNumThreads(1)` and `ExecutionModeSequential`). `--concurrency` controls
+      the number of parallel Go tokenization workers inside `EmbedBatch`; ONNX inference always runs through the one
+      global session and is never called concurrently based on `--concurrency`. This keeps tokenization parallel,
+      avoids thread oversubscription between worker goroutines and intra-op threads, and makes batching deterministic.
     - Reuse backing `[]int64` slices (`inputIDs`, `attentionMask`, `tokenTypeIDs`) per batch worker (e.g. via pre-sized
       buffers or `sync.Pool`) to reduce Go heap allocations and CGo copy overhead across batches.
   - **Pipeline integration** ([embed_onnx.go](../cmd/grokdocs/embed_onnx.go), [embed.go](../cmd/grokdocs/embed.go)):
@@ -133,8 +135,8 @@ This PRD covers two independent improvements:
       `progress` incrementally.
     - Respect `ctx.Done()` between micro-batches so `SIGINT`/`SIGTERM` stops promptly without losing already-flushed
       batches.
-    - Clarify how `--concurrency` interacts with batched ONNX execution (for example: parallel tokenization workers vs
-      concurrent ONNX sessions/calls, avoiding thread oversubscription when `concurrency > 1`).
+    - `--concurrency` sizes the parallel tokenization worker pool inside `EmbedBatch`; batch partitioning and ONNX
+      inference stay serialized through the single session with explicit intra-op threads.
 
 - **Checklist**:
   - [ ] Add unpadded encoding and `PadID()` to `Tokenizer`, `WordPieceTokenizer`, and `UnigramTokenizer` in
@@ -152,8 +154,8 @@ This PRD covers two independent improvements:
   - [ ] Add unit tests in [embed_test.go](../internal/embed/embed_test.go) verifying:
     - Cosine similarity >= 0.9999 between fixed `[1, 512]` and dynamic `[1, L]` embeddings on short, medium, and
       max-length inputs
-    - Exact order preservation and vector parity between `EmbedBatch` (mixed-length inputs) and individual `Embed`
-      calls
+    - Exact order preservation and tolerance-based vector parity (cosine similarity >= 0.9999, not bitwise identity)
+      between `EmbedBatch` (mixed-length inputs) and individual `Embed` calls
     - Empty batch and single-item batch edge cases
 
 ---
@@ -170,16 +172,19 @@ This PRD covers two independent improvements:
     - Verify inference succeeds on `[1, 16]`, `[1, 128]`, `[8, 64]`, and `[16, 256]` against the cached
       `~/.cache/grokdocs/models/all-MiniLM-L6-v2/model.onnx`.
     - **Fallback plan**: If a model has fixed batch or sequence dimensions (`dim > 0` instead of `-1`), detect it from
-      `inputInfo` during `GetGlobalEmbedder()`, log a warning, and fall back to the model's declared static shape
-      (padding to static `seqLen` and running `batchSize == 1` if batch axis is fixed). Document how to re-export
-      `all-MiniLM-L6-v2` with dynamic axes (`optimum-cli export onnx`) if needed.
+      `inputInfo` during `GetGlobalEmbedder()`, log a warning, and fall back to the model's declared static shape:
+      pad to the static `seqLen` when fixed, and when the batch axis is fixed at `B_fixed`, only invoke the model
+      with batches of exactly `B_fixed` items (split larger requests and refuse a request smaller than `B_fixed`). A
+      fixed batch axis of 1 therefore forces one item per call; do not assume `batchSize == 1` for any fixed batch
+      axis. Document how to re-export `all-MiniLM-L6-v2` with dynamic axes (`optimum-cli export onnx`) if needed.
   - **Profiling and benchmarking**:
     - Add Go benchmarks in [embed_test.go](../internal/embed/embed_test.go) (behind `//go:build onnx`) comparing:
       1. Baseline fixed `[1, 512]` single-chunk `Embed`
       2. Dynamic `[1, L]` single-chunk `Embed`
       3. Batched `[B, L]` `EmbedBatch` across token budgets (e.g. 2048 vs 4096) and sequence-length rounding (exact `L`
          vs multiple of 8 vs multiple of 16)
-      4. `--concurrency` sweep (`1`, `2`, `4`) combined with explicit `SetIntraOpNumThreads` settings
+      4. `--concurrency` sweep (`1`, `2`, `4`) for the tokenization worker pool, with ONNX inference fixed to one
+         session and explicit `SetIntraOpNumThreads` settings
     - Capture `cpu.pprof` on a representative corpus (mixed short and long chunks) to verify tokenization vs ONNX
       inference vs `flushBatch` (`vdb.Save()`) time breakdown.
 
@@ -214,9 +219,12 @@ This PRD covers two independent improvements:
 
     - No foreign key to `chunks`, so cached vectors survive when `sync` deletes and recreates chunks on file edit or
       move.
-    - `model_version` identifies the active embedding model (initially `embed.ModelName`, i.e. `"all-MiniLM-L6-v2"`).
-      Pass `modelVersion string` as a parameter to `FTSDatabase` methods so `internal/project` does not need to import
-      `internal/embed` or require the `onnx` build tag.
+    - `model_version` identifies the exact vector producer, not just the model name: derive it as
+      `embed.ModelName` + a manual cache schema version (e.g. `v1`, bumped when pooling, normalization, or blob
+      encoding changes) + a hex SHA-256 fingerprint over `model.onnx` and `tokenizer.json`. Changing weights,
+      tokenizer, or vector post-processing therefore invalidates cached vectors under the same model name. Pass
+      `modelVersion string` as a parameter to `FTSDatabase` methods so `internal/project` does not need to import
+      `internal/embed` or require the `onnx` build tag; compute it once per `embed` run via an `embed` helper.
     - `vector` stores `dim` IEEE-754 `float32` values in little-endian byte order (`4 * dim` bytes, encoded/decoded via
       `math.Float32bits` / `binary.LittleEndian`). Validate `len(blob) == dim*4` and `dim == expectedDim` on read;
       treat malformed or mismatched rows as cache misses.
@@ -238,7 +246,8 @@ This PRD covers two independent improvements:
     [embed_onnx.go](../cmd/grokdocs/embed_onnx.go)):
     - When `rebuild == false`:
       1. Filter out trivial chunks (`len(strings.TrimSpace(text)) < 3`).
-      2. Compute `content_hash` for all pending chunks and call `db.GetCachedEmbeddings(hashes, embed.ModelName, dim)`.
+      2. Compute `content_hash` for all pending chunks and call `db.GetCachedEmbeddings(hashes, cacheVersion, dim)`,
+         where `cacheVersion` is the model-name + schema-version + model/tokenizer fingerprint key.
       3. Partition pending chunks into cache hits and cache misses:
          - **Hits**: Add cached `(chunkID, vector)` pairs directly to FAISS via `flushBatch` (which calls
            `vdb.RemoveIDs`, `vdb.AddVectors`, `vdb.Save`, `db.MarkVectorized`), skipping ONNX.
@@ -250,7 +259,7 @@ This PRD covers two independent improvements:
       - Overwrite `embedding_cache` entries with the newly computed vectors (via `INSERT OR REPLACE`) so future
         non-rebuild runs see fresh vectors.
     - Stale model pruning:
-      - Call `db.PruneStaleEmbeddingCache(embed.ModelName)` during `runEmbed` (or during the prune step unless
+      - Call `db.PruneStaleEmbeddingCache(cacheVersion)` during `runEmbed` (or during the prune step unless
         `--no-prune` is set) and log the count of pruned stale cache rows at debug/info level.
     - Progress and logging:
       - Report cache hits vs ONNX-computed chunks in `runEmbed` stderr output (e.g.
@@ -260,13 +269,16 @@ This PRD covers two independent improvements:
   - [ ] Add `embedding_cache` table to `createAllTablesSQL` in [fts.go](../internal/project/fts.go)
   - [ ] Implement `EncodeVector` / `DecodeVector` (little-endian `float32` BLOB) helpers in
         [fts.go](../internal/project/fts.go)
+  - [ ] Add cache-version derivation in `internal/embed` (`model name` + cache schema version + SHA-256 of
+        `model.onnx` and `tokenizer.json`) and use it for cache reads, writes, and stale pruning
   - [ ] Implement `GetCachedEmbeddings`, `PutCachedEmbeddings`, and `PruneStaleEmbeddingCache` on `FTSDatabase` with
         batched `IN (...)` queries and `fts.mu` locking
   - [ ] Add unit tests in [fts_test.go](../internal/project/fts_test.go) (runs under `fts5` tag) covering:
     - Round-trip float32 BLOB encode/decode fidelity
     - Batched lookup exceeding single query batch size (e.g. >500 hashes)
     - Survival of `embedding_cache` rows after `DeleteFile` / `DeleteChunksForDocument`
-    - `model_version` isolation and `PruneStaleEmbeddingCache`
+    - `model_version` isolation, invalidation when the model/tokenizer fingerprint or schema version changes, and
+      `PruneStaleEmbeddingCache`
     - Graceful handling of dim mismatch or corrupted BLOB length
   - [ ] Integrate cache lookup, hit/miss routing, in-batch hash deduplication, `--rebuild` bypass, and stale-model
         pruning into [embed_onnx.go](../cmd/grokdocs/embed_onnx.go) and [embed.go](../cmd/grokdocs/embed.go)
