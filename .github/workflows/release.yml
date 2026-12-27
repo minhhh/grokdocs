@@ -33,13 +33,6 @@ jobs:
             goarch: arm64
             label: linux-arm64
 
-          # brew only has arm64 formulae on the arm64 runners, so the x86_64
-          # build needs an Intel runner.
-          - os: macos-15-intel
-            goos: darwin
-            goarch: amd64
-            label: darwin-amd64
-
           - os: macos-latest
             goos: darwin
             goarch: arm64
