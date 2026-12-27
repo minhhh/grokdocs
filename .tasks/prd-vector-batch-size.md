@@ -91,10 +91,14 @@ flush batch size; the ONNX inference batch size and token budget are a different
     4. Report `saves` (number of `flushBatch` calls, `ceil(N/B)`) and `ns_per_vector` (`elapsed_ns / N`) with
        `b.ReportMetric`, or include them in the sub-benchmark name. The number of saves and `ns/op` must be visible in
        `go test -bench` output.
-  - Add `benchmarks/vector_batch_size/README.md` with the run command
-    `go test -tags "fts5 onnx" -run '^$' -bench '^BenchmarkFlushBatchSize$' -benchtime=1x -count=3 -benchmem
-    ./cmd/grokdocs`. State that `-benchtime=1x -count=3` runs each `(N, B)` case three times with one measured
-    iteration per run; each case must start from an empty temporary index/database.
+  - Add `benchmarks/vector_batch_size/README.md` with this command:
+
+    ```bash
+    go test -tags "fts5 onnx" -run '^$' -bench '^BenchmarkFlushBatchSize$' -benchtime=1x -count=3 -benchmem ./cmd/grokdocs
+    ```
+
+    State that `-benchtime=1x -count=3` runs each `(N, B)` case three times with one measured iteration per run; each
+    case must start from an empty temporary index/database.
 
 - **Checklist**:
   - [ ] Add `cmd/grokdocs/vector_batch_size_bench_test.go` with the deterministic matrix and real `flushBatch` calls
