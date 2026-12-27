@@ -130,9 +130,8 @@ FAISS, and embedding are unchanged.
        the new hash.
   - `SyncCollection` must return the stored hash for stat-gated unchanged files so the existing prune/move code still
     sees the same `FileState` counts and `SyncResult`.
-  - Thread the `--verify` boolean from `SyncCollection` into each `ingestFile` call. Use a small `SyncOptions` struct
-    (`Prune`, `Concurrency`, `Verify`) passed to `SyncCollection` and update call sites/tests, or keep a wrapper with
-    the old signature if that produces a smaller diff; the option must reach `ingestFile`.
+  - Replace the `SyncCollection` options arguments with a `SyncOptions` struct (`Prune bool`, `Concurrency int`,
+    `Verify bool`) and update all call sites and tests. The worker passes `Verify` into each `ingestFile` call.
   - Keep the worker error behavior: a stat or hash error still returns an error from `ingestFile` and aborts sync.
   - Guard against a file changing between `stat` and a later read: the stat gate is only an optimization; `--verify`
     and the next sync reconcile any race.
@@ -140,7 +139,7 @@ FAISS, and embedding are unchanged.
 - **Checklist**:
   - [ ] Reorder `ingestFile` to stat, load file record, stat-gate, hash, read content only on change
   - [ ] Persist the full metadata tuple on add, hash-match metadata update, and modification
-  - [ ] Pass `Verify` through `SyncCollection` into `ingestFile`
+  - [ ] Add `SyncOptions` to `SyncCollection`, update call sites/tests, and pass `Verify` into `ingestFile`
   - [ ] Keep moved-file detection unchanged by returning the stored hash on the fast path
   - [ ] Add debug logs distinguishing stat-match skips from hash-match skips
   - [ ] Update `sync` flow description in [architecture.md](../docs/architecture.md) and
@@ -154,8 +153,8 @@ FAISS, and embedding are unchanged.
   - Add a `--verify` boolean flag (default false) to `sync` in [sync.go](../cmd/grokdocs/sync.go): ignore stored stat
     metadata and hash every discovered file on this run. It does not imply re-parsing: files whose hash matches the
     stored hash remain `unchanged` and keep their chunks.
-  - Pass the flag into `SyncCollection` via the same `SyncOptions` struct used by us-02. `--verify` does not change
-    pruning; `--no-prune` keeps its existing meaning.
+  - Pass the flag into `SyncCollection` via `SyncOptions.Verify` from us-02. `--verify` does not change pruning;
+    `--no-prune` keeps its existing meaning.
   - Document the flag and the stat-metadata behavior in [README.md](../README.md) (CLI flag table and incremental
     sync description): the fast path uses file metadata, and `--verify` should be used after tools that preserve
     timestamps or when files may have changed without a metadata change.
