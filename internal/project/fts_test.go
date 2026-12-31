@@ -1,6 +1,11 @@
 package project
 
-import "testing"
+import (
+	"database/sql"
+	"path/filepath"
+	"sync"
+	"testing"
+)
 
 func setupTestDB(t *testing.T) *FTSDatabase {
 	t.Helper()
@@ -644,5 +649,235 @@ func TestGetDocument_WithNilMetadata(t *testing.T) {
 	}
 	if got.Metadata != "" {
 		t.Errorf("expected empty metadata, got %q", got.Metadata)
+	}
+}
+
+func filesTableColumns(t *testing.T, db *FTSDatabase) map[string]bool {
+	t.Helper()
+	rows, err := db.DB().Query("PRAGMA table_info(files);")
+	if err != nil {
+		t.Fatalf("PRAGMA table_info(files) failed: %v", err)
+	}
+	defer rows.Close()
+
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			colType    string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
+			t.Fatalf("scan table_info failed: %v", err)
+		}
+		cols[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate table_info failed: %v", err)
+	}
+	return cols
+}
+
+func TestInitSchema_FilesStatColumns(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "fresh.db")
+	db, err := OpenFTSDatabase(dbPath)
+	if err != nil {
+		t.Fatalf("OpenFTSDatabase failed: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	if err := db.InitSchema(); err != nil {
+		t.Fatalf("InitSchema failed: %v", err)
+	}
+
+	cols := filesTableColumns(t, db)
+	for _, want := range []string{"mtime_ns", "ctime_ns", "inode", "device"} {
+		if !cols[want] {
+			t.Errorf("expected column %q in files table", want)
+		}
+	}
+}
+
+func TestInitSchema_MigratesLegacyFilesTable(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := OpenFTSDatabase(dbPath)
+	if err != nil {
+		t.Fatalf("OpenFTSDatabase failed: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	_, err = db.DB().Exec(`
+		CREATE TABLE files (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			file_path TEXT UNIQUE NOT NULL,
+			filename TEXT NOT NULL,
+			size INTEGER NOT NULL,
+			modified_at INTEGER NOT NULL,
+			content_hash TEXT NOT NULL
+		);
+		INSERT INTO files (file_path, filename, size, modified_at, content_hash)
+		VALUES ('docs/legacy.md', 'legacy.md', 42, 1700000000, 'abc123');
+	`)
+	if err != nil {
+		t.Fatalf("setup legacy schema failed: %v", err)
+	}
+
+	if err := db.InitSchema(); err != nil {
+		t.Fatalf("InitSchema migration failed: %v", err)
+	}
+
+	cols := filesTableColumns(t, db)
+	for _, want := range []string{"mtime_ns", "ctime_ns", "inode", "device"} {
+		if !cols[want] {
+			t.Errorf("expected migrated column %q in files table", want)
+		}
+	}
+
+	got, err := db.GetFile("docs/legacy.md")
+	if err != nil {
+		t.Fatalf("GetFile after migration failed: %v", err)
+	}
+	if got.Filename != "legacy.md" || got.Size != 42 || got.ModifiedAt != 1700000000 || got.ContentHash != "abc123" {
+		t.Errorf("existing row data changed after migration: %+v", got)
+	}
+	if got.MtimeNs != 0 || got.CtimeNs != 0 || got.Inode != 0 || got.Device != 0 {
+		t.Errorf("expected zero defaults for migrated stat columns, got %+v", got)
+	}
+}
+
+func TestInitSchema_Idempotent(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "idempotent.db")
+	db, err := OpenFTSDatabase(dbPath)
+	if err != nil {
+		t.Fatalf("OpenFTSDatabase failed: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	if err := db.InitSchema(); err != nil {
+		t.Fatalf("first InitSchema failed: %v", err)
+	}
+	if err := db.InitSchema(); err != nil {
+		t.Fatalf("second InitSchema failed: %v", err)
+	}
+}
+
+func TestInitSchema_ConcurrentLegacyMigration(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "concurrent-legacy.db")
+	dsn := "file:" + dbPath + "?_busy_timeout=5000"
+
+	db1, err := OpenFTSDatabase(dsn)
+	if err != nil {
+		t.Fatalf("OpenFTSDatabase db1 failed: %v", err)
+	}
+	t.Cleanup(func() { db1.Close() })
+
+	db2, err := OpenFTSDatabase(dsn)
+	if err != nil {
+		t.Fatalf("OpenFTSDatabase db2 failed: %v", err)
+	}
+	t.Cleanup(func() { db2.Close() })
+
+	_, err = db1.DB().Exec(`
+		CREATE TABLE files (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			file_path TEXT UNIQUE NOT NULL,
+			filename TEXT NOT NULL,
+			size INTEGER NOT NULL,
+			modified_at INTEGER NOT NULL,
+			content_hash TEXT NOT NULL
+		);
+		INSERT INTO files (file_path, filename, size, modified_at, content_hash)
+		VALUES ('docs/legacy.md', 'legacy.md', 42, 1700000000, 'abc123');
+	`)
+	if err != nil {
+		t.Fatalf("setup legacy schema failed: %v", err)
+	}
+
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for _, db := range []*FTSDatabase{db1, db2} {
+		wg.Add(1)
+		go func(d *FTSDatabase) {
+			defer wg.Done()
+			<-start
+			errs <- d.InitSchema()
+		}(db)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent InitSchema failed: %v", err)
+		}
+	}
+
+	cols := filesTableColumns(t, db1)
+	for _, want := range []string{"mtime_ns", "ctime_ns", "inode", "device"} {
+		if !cols[want] {
+			t.Errorf("expected migrated column %q in files table", want)
+		}
+	}
+
+	got, err := db2.GetFile("docs/legacy.md")
+	if err != nil {
+		t.Fatalf("GetFile after concurrent migration failed: %v", err)
+	}
+	if got.Filename != "legacy.md" || got.Size != 42 || got.ModifiedAt != 1700000000 || got.ContentHash != "abc123" {
+		t.Errorf("existing row data changed after concurrent migration: %+v", got)
+	}
+	if got.MtimeNs != 0 || got.CtimeNs != 0 || got.Inode != 0 || got.Device != 0 {
+		t.Errorf("expected zero defaults for migrated stat columns, got %+v", got)
+	}
+}
+
+func TestSaveAndGetFile_StatMetadataRoundTrip(t *testing.T) {
+	db := setupTestDB(t)
+
+	rec := &FileRecord{
+		FilePath:    "docs/meta.md",
+		Filename:    "meta.md",
+		Size:        256,
+		ModifiedAt:  1700000001,
+		MtimeNs:     1700000001123456789,
+		CtimeNs:     1700000002987654321,
+		Inode:       987654,
+		Device:      16777220,
+		ContentHash: "deadbeef",
+	}
+	if err := db.SaveFile(rec); err != nil {
+		t.Fatalf("SaveFile (insert) failed: %v", err)
+	}
+
+	got, err := db.GetFile("docs/meta.md")
+	if err != nil {
+		t.Fatalf("GetFile after insert failed: %v", err)
+	}
+	if *got != *rec {
+		t.Errorf("insert round-trip mismatch:\ngot:  %+v\nwant: %+v", got, rec)
+	}
+
+	rec.Size = 512
+	rec.ModifiedAt = 1700000010
+	rec.MtimeNs = 1700000010111111111
+	rec.CtimeNs = 1700000011222222222
+	rec.Inode = 987655
+	rec.Device = 16777221
+	rec.ContentHash = "cafebabe"
+	if err := db.SaveFile(rec); err != nil {
+		t.Fatalf("SaveFile (update) failed: %v", err)
+	}
+
+	got, err = db.GetFile("docs/meta.md")
+	if err != nil {
+		t.Fatalf("GetFile after update failed: %v", err)
+	}
+	if *got != *rec {
+		t.Errorf("update round-trip mismatch:\ngot:  %+v\nwant: %+v", got, rec)
 	}
 }

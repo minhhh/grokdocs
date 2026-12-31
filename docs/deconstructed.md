@@ -37,7 +37,7 @@
 
 * **CLI Commands (`cmd/grokdocs/`)**: Entry points bootstrapping the project (`root.go`, `init.go`), triggering synchronization (`sync.go`), running database metrics (`status.go`), or serving queries (`search.go`).
 
-* **Ingestion (`internal/ingest/`)**: The control loop (`ingest.go`) that discovers files using glob rules (`walk.go`, `glob.go`), determines changed files via checksums, and coordinates chunking and storage. File filtering uses `matchGlob` which distinguishes between patterns **without a `/`** (basename match at any depth) and patterns **with a `/`** (full relative-path match). See [File Filtering](#file-filtering) below.
+* **Ingestion (`internal/ingest/`)**: The control loop (`ingest.go`) that discovers files using glob rules (`walk.go`, `glob.go`), gates unchanged files with a stat metadata tuple (`stat_metadata_*.go`) and SHA-256 fallback, and coordinates chunking and storage. File filtering uses `matchGlob` which distinguishes between patterns **without a `/`** (basename match at any depth) and patterns **with a `/`** (full relative-path match). See [File Filtering](#file-filtering) below.
 
 * **Parsing (`internal/parser/`)**: The parser registry (`parser.go`) and implementations (`markdown.go` and `chunkx.go`) that partition files into size-constrained chunks.
 
@@ -97,7 +97,7 @@ CLI flags (e.g. `--collection`, `--concurrency`, `--no-prune`) override collecti
 ### SQLite/FTS5 Schema (`internal/project/fts.go`)
 
 * Four tables, one FTS5 virtual table, and three triggers:
-    * `files`: `id` (PK, INTEGER AUTOINCREMENT), `file_path` (UNIQUE, TEXT), `filename` (TEXT), `size` (INTEGER), `modified_at` (INTEGER), `content_hash` (TEXT).
+    * `files`: `id` (PK, INTEGER AUTOINCREMENT), `file_path` (UNIQUE, TEXT), `filename` (TEXT), `size` (INTEGER), `modified_at` (INTEGER), `mtime_ns` (INTEGER), `ctime_ns` (INTEGER), `inode` (INTEGER), `device` (INTEGER), `content_hash` (TEXT).
     * `documents`: `id` (PK, INTEGER AUTOINCREMENT), `file_id` (FK to `files.id` ON DELETE CASCADE), `collection` (TEXT), `slug` (TEXT), `chunk_count` (INTEGER), `total_chars` (INTEGER), `metadata` (TEXT).
     * `chunks`: `id` (PK, INTEGER AUTOINCREMENT), `document_id` (FK to `documents.id` ON DELETE CASCADE), `chunk_index` (INTEGER), `text_content` (TEXT), `total_chars` (INTEGER), `line_start` (INTEGER), `line_end` (INTEGER), `section_num` (INTEGER), `section_title` (TEXT), `slug` (TEXT), `metadata` (TEXT).
     * `chunks_fts`: FTS5 virtual table built on `chunks` (`text_content`), with content sync triggers linking `chunks.id` to `chunks_fts.rowid`.
@@ -163,19 +163,21 @@ Files with `//go:build onnx` do not add commands; their `init()` swaps in implem
 
 ```
 1. Resolve collection configuration, construct file filter, and discover paths via walkFiles().
-2. Compare mtime and checksum of files in parallel:
-     -> If unchanged (match db.GetFile): skip file.
-     -> If changed/new:
-          -> Call project.GetDocument() and delete old chunks.
+2. For each discovered file in parallel (ingestFile):
+     -> os.Stat(absPath) + extractStatMetadata() and db.GetFile(relPath).
+     -> If found, not Verify, platform metadata is available, stored row has usable metadata (inode != 0 || device != 0),
+        and (size, mtime_ns, ctime_ns, inode, device) all match: skip without opening the file and return stored hash.
+     -> Otherwise compute SHA-256 via computeSHA256(absPath).
+     -> If record exists and content_hash matches: update stored stat metadata via db.SaveFile() and skip without reading/re-chunking.
+     -> If added or hash mismatch:
+          -> Read file with os.ReadFile(absPath) and save/update FileRecord with new hash and stat tuple.
+          -> Call db.GetDocument() and delete old chunks.
           -> Resolve parser name via parser.ResolveParserName() and call parser.GetParser().
           -> Execute docParser.Parse(relPath, content).
           -> Commit new chunks to SQLite using db.SaveChunksBatch(chunks).
-3. If --embed is enabled:
-     -> Fetch SQLite chunk IDs and text content of new/modified chunks.
-     -> Generate embeddings via ONNX model and add vectors with chunk.id as FAISS label.
-     -> Record vectorized status in SQLite `chunk_vectors` table.
-4. If --no-prune is not set (pruning is enabled by default):
-     -> Delete orphaned file records, document records, and their FAISS vector entries.
+3. If --no-prune is not set (pruning is enabled by default):
+     -> Compare db.ListCollectionFiles() against seen paths; use content hashes to count moved vs deleted files.
+     -> Delete orphaned file records and document records.
 ```
 
 ### Flow: Concurrency & Progress Throttling (`internal/util/guardedchan.go`)

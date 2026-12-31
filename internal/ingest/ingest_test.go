@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -63,7 +64,7 @@ func TestFileWalking(t *testing.T) {
 	}
 	defer db.Close()
 
-	if _, err := SyncCollection(proj, "default", nil, true, 1); err != nil {
+	if _, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1}); err != nil {
 		t.Fatalf("SyncCollection failed: %v", err)
 	}
 
@@ -135,7 +136,7 @@ We hope you enjoy searching locally and offline.
 	defer db.Close()
 
 	// Initial sync
-	if _, err := SyncCollection(proj, "default", nil, true, 1); err != nil {
+	if _, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1}); err != nil {
 		t.Fatalf("SyncCollection failed: %v", err)
 	}
 
@@ -167,7 +168,7 @@ We have replaced the word and added remote.
 		t.Fatal(err)
 	}
 
-	if _, err := SyncCollection(proj, "default", nil, true, 1); err != nil {
+	if _, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1}); err != nil {
 		t.Fatalf("SyncCollection failed: %v", err)
 	}
 
@@ -194,7 +195,7 @@ We have replaced the word and added remote.
 		t.Fatal(err)
 	}
 
-	if _, err := SyncCollection(proj, "default", nil, true, 1); err != nil {
+	if _, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1}); err != nil {
 		t.Fatalf("SyncCollection failed: %v", err)
 	}
 
@@ -254,7 +255,7 @@ func TestSyncCollectionWithFileFiltering(t *testing.T) {
 	}
 	defer db.Close()
 
-	if _, err := SyncCollection(proj, "default", nil, true, 1); err != nil {
+	if _, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1}); err != nil {
 		t.Fatalf("SyncCollection failed: %v", err)
 	}
 
@@ -361,7 +362,7 @@ func TestSyncSkipsUnchangedFile(t *testing.T) {
 	defer db.Close()
 
 	// First sync — ingests the file
-	if _, err := SyncCollection(proj, "default", nil, true, 1); err != nil {
+	if _, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1}); err != nil {
 		t.Fatalf("first SyncCollection failed: %v", err)
 	}
 
@@ -371,7 +372,7 @@ func TestSyncSkipsUnchangedFile(t *testing.T) {
 	}
 
 	// Second sync — mtime matches, should hit mtime-skip branch
-	if _, err := SyncCollection(proj, "default", nil, true, 1); err != nil {
+	if _, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1}); err != nil {
 		t.Fatalf("second SyncCollection failed: %v", err)
 	}
 
@@ -425,7 +426,7 @@ func TestSyncCollectionResult(t *testing.T) {
 	}
 
 	// First sync — ingest all 4 files
-	if _, err := SyncCollection(proj, "default", nil, true, 1); err != nil {
+	if _, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1}); err != nil {
 		t.Fatalf("first SyncCollection failed: %v", err)
 	}
 
@@ -457,7 +458,7 @@ func TestSyncCollectionResult(t *testing.T) {
 	// intro.md is untouched — unchanged
 
 	// Second sync
-	result, err := SyncCollection(proj, "default", nil, true, 1)
+	result, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1})
 	if err != nil {
 		t.Fatalf("second SyncCollection failed: %v", err)
 	}
@@ -515,7 +516,7 @@ func TestSyncCollectionExcludesPreviouslySyncedFile(t *testing.T) {
 	defer db.Close()
 
 	// First sync — all 3 .md files included
-	firstResult, err := SyncCollection(proj, "default", nil, true, 1)
+	firstResult, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1})
 	if err != nil {
 		t.Fatalf("first SyncCollection failed: %v", err)
 	}
@@ -572,7 +573,7 @@ func TestSyncCollectionExcludesPreviouslySyncedFile(t *testing.T) {
 	}
 
 	// Second sync with prune — old-api.md should be removed
-	secondResult, err := SyncCollection(proj, "default", nil, true, 1)
+	secondResult, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1})
 	if err != nil {
 		t.Fatalf("second SyncCollection failed: %v", err)
 	}
@@ -648,7 +649,7 @@ func TestSyncCollectionCollectionNotFound(t *testing.T) {
 		},
 	}
 
-	_, err = SyncCollection(proj, "nonexistent-collection", nil, true, 1)
+	_, err = SyncCollection(proj, "nonexistent-collection", nil, SyncOptions{Prune: true, Concurrency: 1})
 	if err == nil {
 		t.Fatal("expected error for nonexistent collection")
 	}
@@ -675,7 +676,7 @@ func TestSyncCollectionPathIsFile(t *testing.T) {
 		},
 	}
 
-	_, err = SyncCollection(proj, "default", nil, true, 1)
+	_, err = SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1})
 	if err == nil {
 		t.Fatal("expected error when collection path is a file")
 	}
@@ -697,13 +698,373 @@ func TestSyncCollectionPathDoesNotExist(t *testing.T) {
 		},
 	}
 
-	_, err = SyncCollection(proj, "default", nil, true, 1)
+	_, err = SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1})
 	if err == nil {
 		t.Fatal("expected error for nonexistent collection path")
 	}
 }
 
+func TestSyncStatGate_UnchangedFastPath(t *testing.T) {
+	proj, db, absPath := setupSingleFileSyncProject(t, "docs/intro.md", "# Welcome\nUnchanged content.")
+
+	res1, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1})
+	if err != nil {
+		t.Fatalf("first SyncCollection failed: %v", err)
+	}
+	if res1.Added != 1 || res1.Unchanged != 0 {
+		t.Fatalf("expected 1 added, 0 unchanged; got %+v", res1)
+	}
+
+	fileBefore, err := db.GetFile("docs/intro.md")
+	if err != nil {
+		t.Fatalf("GetFile after first sync failed: %v", err)
+	}
+	chunksBefore := mustChunkIDsForFile(t, db, "docs/intro.md")
+	if len(chunksBefore) == 0 {
+		t.Fatal("expected at least 1 chunk after first sync")
+	}
+
+	info, meta := mustStatTuple(t, absPath)
+	if fileBefore.Size != info.Size() || fileBefore.MtimeNs != meta.MtimeNs ||
+		fileBefore.CtimeNs != meta.CtimeNs || fileBefore.Inode != meta.Inode || fileBefore.Device != meta.Device {
+		t.Fatalf("stored stat tuple mismatch after first sync: db=%+v stat=(size=%d %+v)", fileBefore, info.Size(), meta)
+	}
+
+	res2, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1})
+	if err != nil {
+		t.Fatalf("second SyncCollection failed: %v", err)
+	}
+	if res2.Unchanged != 1 || res2.Added != 0 || res2.Modified != 0 {
+		t.Errorf("expected 1 unchanged on second sync, got %+v", res2)
+	}
+
+	fileAfter, err := db.GetFile("docs/intro.md")
+	if err != nil {
+		t.Fatalf("GetFile after second sync failed: %v", err)
+	}
+	if *fileBefore != *fileAfter {
+		t.Errorf("file record changed on unchanged fast path:\nbefore: %+v\nafter:  %+v", fileBefore, fileAfter)
+	}
+
+	chunksAfter := mustChunkIDsForFile(t, db, "docs/intro.md")
+	if !reflect.DeepEqual(chunksBefore, chunksAfter) {
+		t.Errorf("chunk IDs changed on unchanged fast path: before=%v after=%v", chunksBefore, chunksAfter)
+	}
+}
+
+func TestSyncStatGate_MetadataOnlyChtimes(t *testing.T) {
+	proj, db, absPath := setupSingleFileSyncProject(t, "docs/intro.md", "# Welcome\nSame content across chtimes.")
+
+	if _, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1}); err != nil {
+		t.Fatalf("first SyncCollection failed: %v", err)
+	}
+
+	fileBefore, err := db.GetFile("docs/intro.md")
+	if err != nil {
+		t.Fatalf("GetFile before chtimes failed: %v", err)
+	}
+	chunksBefore := mustChunkIDsForFile(t, db, "docs/intro.md")
+
+	newTime := time.Date(2035, 6, 15, 12, 0, 0, 123456000, time.UTC)
+	if err := os.Chtimes(absPath, newTime, newTime); err != nil {
+		t.Fatalf("Chtimes failed: %v", err)
+	}
+
+	info, wantMeta := mustStatTuple(t, absPath)
+	if wantMeta.MtimeNs == fileBefore.MtimeNs {
+		t.Fatal("expected os.Chtimes to change mtime_ns")
+	}
+
+	res, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1})
+	if err != nil {
+		t.Fatalf("second SyncCollection failed: %v", err)
+	}
+	if res.Unchanged != 1 || res.Modified != 0 || res.Added != 0 {
+		t.Errorf("expected 1 unchanged after chtimes, got %+v", res)
+	}
+
+	fileAfter, err := db.GetFile("docs/intro.md")
+	if err != nil {
+		t.Fatalf("GetFile after chtimes failed: %v", err)
+	}
+	if fileAfter.ModifiedAt != info.ModTime().Unix() || fileAfter.MtimeNs != wantMeta.MtimeNs ||
+		fileAfter.CtimeNs != wantMeta.CtimeNs || fileAfter.Inode != wantMeta.Inode || fileAfter.Device != wantMeta.Device {
+		t.Errorf("expected stored tuple to be updated after chtimes: got=%+v want=(mtime=%d %+v)", fileAfter, info.ModTime().Unix(), wantMeta)
+	}
+	if fileAfter.ContentHash != fileBefore.ContentHash {
+		t.Errorf("content hash changed unexpectedly: before=%q after=%q", fileBefore.ContentHash, fileAfter.ContentHash)
+	}
+
+	chunksAfter := mustChunkIDsForFile(t, db, "docs/intro.md")
+	if !reflect.DeepEqual(chunksBefore, chunksAfter) {
+		t.Errorf("chunk IDs should stay unchanged on metadata-only chtimes: before=%v after=%v", chunksBefore, chunksAfter)
+	}
+}
+
+func TestSyncStatGate_HashMatchAfterChmod(t *testing.T) {
+	proj, db, absPath := setupSingleFileSyncProject(t, "docs/intro.md", "# Welcome\nSame content across chmod.")
+
+	if _, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1}); err != nil {
+		t.Fatalf("first SyncCollection failed: %v", err)
+	}
+
+	fileBefore, err := db.GetFile("docs/intro.md")
+	if err != nil {
+		t.Fatalf("GetFile before chmod failed: %v", err)
+	}
+	chunksBefore := mustChunkIDsForFile(t, db, "docs/intro.md")
+
+	if err := os.Chmod(absPath, 0600); err != nil {
+		t.Fatalf("Chmod failed: %v", err)
+	}
+
+	_, wantMeta := mustStatTuple(t, absPath)
+
+	res, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1})
+	if err != nil {
+		t.Fatalf("second SyncCollection failed: %v", err)
+	}
+	if res.Unchanged != 1 || res.Modified != 0 || res.Added != 0 {
+		t.Errorf("expected 1 unchanged after chmod, got %+v", res)
+	}
+
+	fileAfter, err := db.GetFile("docs/intro.md")
+	if err != nil {
+		t.Fatalf("GetFile after chmod failed: %v", err)
+	}
+	if fileAfter.CtimeNs != wantMeta.CtimeNs || fileAfter.MtimeNs != wantMeta.MtimeNs ||
+		fileAfter.Inode != wantMeta.Inode || fileAfter.Device != wantMeta.Device {
+		t.Errorf("expected stored tuple to match after chmod: got=%+v want=%+v", fileAfter, wantMeta)
+	}
+	if fileAfter.ContentHash != fileBefore.ContentHash {
+		t.Errorf("content hash changed unexpectedly after chmod: before=%q after=%q", fileBefore.ContentHash, fileAfter.ContentHash)
+	}
+
+	chunksAfter := mustChunkIDsForFile(t, db, "docs/intro.md")
+	if !reflect.DeepEqual(chunksBefore, chunksAfter) {
+		t.Errorf("chunk IDs should stay unchanged on chmod hash-match: before=%v after=%v", chunksBefore, chunksAfter)
+	}
+}
+
+func TestSyncStatGate_StaleTupleAndVerify(t *testing.T) {
+	proj, db, absPath := setupSingleFileSyncProject(t, "docs/intro.md", "# Welcome\nOriginal alpha keyword.")
+
+	if _, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1}); err != nil {
+		t.Fatalf("first SyncCollection failed: %v", err)
+	}
+
+	oldRecord, err := db.GetFile("docs/intro.md")
+	if err != nil {
+		t.Fatalf("GetFile after first sync failed: %v", err)
+	}
+
+	// Overwrite file content on disk with new text.
+	newContent := "# Welcome\nUpdated omega keyword."
+	if err := os.WriteFile(absPath, []byte(newContent), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	// Forge the DB row's stat tuple to match the modified file while keeping the old content_hash.
+	info, currentMeta := mustStatTuple(t, absPath)
+	oldRecord.Size = info.Size()
+	oldRecord.ModifiedAt = info.ModTime().Unix()
+	oldRecord.MtimeNs = currentMeta.MtimeNs
+	oldRecord.CtimeNs = currentMeta.CtimeNs
+	oldRecord.Inode = currentMeta.Inode
+	oldRecord.Device = currentMeta.Device
+	if err := db.SaveFile(oldRecord); err != nil {
+		t.Fatalf("SaveFile (forge tuple) failed: %v", err)
+	}
+
+	// Normal sync (Verify: false) trusts the matching stat tuple and reports Unchanged.
+	resNormal, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1, Verify: false})
+	if err != nil {
+		t.Fatalf("normal SyncCollection failed: %v", err)
+	}
+	if resNormal.Unchanged != 1 || resNormal.Modified != 0 {
+		t.Errorf("expected normal sync to skip via stat gate (1 unchanged, 0 modified), got %+v", resNormal)
+	}
+
+	omegaBeforeVerify, err := db.SearchFTS("omega", "default", 10)
+	if err != nil {
+		t.Fatalf("SearchFTS before verify failed: %v", err)
+	}
+	if len(omegaBeforeVerify) != 0 {
+		t.Errorf("expected 0 matches for 'omega' before --verify, got %d", len(omegaBeforeVerify))
+	}
+
+	// Sync with Verify: true bypasses the stat gate, hashes the file, detects Modified, and indexes new content.
+	resVerify, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1, Verify: true})
+	if err != nil {
+		t.Fatalf("verify SyncCollection failed: %v", err)
+	}
+	if resVerify.Modified != 1 || resVerify.Unchanged != 0 {
+		t.Errorf("expected verify sync to detect modification (1 modified, 0 unchanged), got %+v", resVerify)
+	}
+
+	omegaAfterVerify, err := db.SearchFTS("omega", "default", 10)
+	if err != nil {
+		t.Fatalf("SearchFTS for 'omega' after verify failed: %v", err)
+	}
+	if len(omegaAfterVerify) != 1 {
+		t.Errorf("expected 1 match for 'omega' after verify, got %d", len(omegaAfterVerify))
+	}
+
+	alphaAfterVerify, err := db.SearchFTS("alpha", "default", 10)
+	if err != nil {
+		t.Fatalf("SearchFTS for 'alpha' after verify failed: %v", err)
+	}
+	if len(alphaAfterVerify) != 0 {
+		t.Errorf("expected 0 matches for 'alpha' after verify, got %d", len(alphaAfterVerify))
+	}
+
+	// Subsequent Verify: true on the now-unchanged file returns Unchanged and leaves metadata/chunks intact.
+	recBeforeSecondVerify, err := db.GetFile("docs/intro.md")
+	if err != nil {
+		t.Fatalf("GetFile before second verify failed: %v", err)
+	}
+	chunksBeforeSecondVerify := mustChunkIDsForFile(t, db, "docs/intro.md")
+	resVerifyAgain, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1, Verify: true})
+	if err != nil {
+		t.Fatalf("second verify SyncCollection failed: %v", err)
+	}
+	if resVerifyAgain.Unchanged != 1 || resVerifyAgain.Modified != 0 {
+		t.Errorf("expected 1 unchanged on second verify, got %+v", resVerifyAgain)
+	}
+	recAfterSecondVerify, err := db.GetFile("docs/intro.md")
+	if err != nil {
+		t.Fatalf("GetFile after second verify failed: %v", err)
+	}
+	if *recBeforeSecondVerify != *recAfterSecondVerify {
+		t.Errorf("file record changed on unchanged verify:\nbefore: %+v\nafter:  %+v", recBeforeSecondVerify, recAfterSecondVerify)
+	}
+	chunksAfterSecondVerify := mustChunkIDsForFile(t, db, "docs/intro.md")
+	if !reflect.DeepEqual(chunksBeforeSecondVerify, chunksAfterSecondVerify) {
+		t.Errorf("chunk IDs changed on unchanged verify: before=%v after=%v", chunksBeforeSecondVerify, chunksAfterSecondVerify)
+	}
+}
+
+func TestSyncStatGate_LegacyRowZeroMetadata(t *testing.T) {
+	proj, db, absPath := setupSingleFileSyncProject(t, "docs/intro.md", "# Legacy\nMigrated row content.")
+
+	if _, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1}); err != nil {
+		t.Fatalf("first SyncCollection failed: %v", err)
+	}
+
+	chunksBefore := mustChunkIDsForFile(t, db, "docs/intro.md")
+
+	// Simulate a row migrated from an older schema with zero stat metadata.
+	rec, err := db.GetFile("docs/intro.md")
+	if err != nil {
+		t.Fatalf("GetFile failed: %v", err)
+	}
+	rec.MtimeNs = 0
+	rec.CtimeNs = 0
+	rec.Inode = 0
+	rec.Device = 0
+	if err := db.SaveFile(rec); err != nil {
+		t.Fatalf("SaveFile (zero metadata) failed: %v", err)
+	}
+
+	// Second sync: missing metadata forces one hash, matches hash, populates metadata, keeps chunks.
+	res2, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1})
+	if err != nil {
+		t.Fatalf("second SyncCollection failed: %v", err)
+	}
+	if res2.Unchanged != 1 || res2.Modified != 0 || res2.Added != 0 {
+		t.Errorf("expected 1 unchanged for legacy row hash-match, got %+v", res2)
+	}
+
+	_, wantMeta := mustStatTuple(t, absPath)
+	populated, err := db.GetFile("docs/intro.md")
+	if err != nil {
+		t.Fatalf("GetFile after legacy sync failed: %v", err)
+	}
+	if !hasUsableStatMetadata(populated) {
+		t.Fatalf("expected usable stat metadata after legacy sync, got %+v", populated)
+	}
+	if populated.MtimeNs != wantMeta.MtimeNs || populated.CtimeNs != wantMeta.CtimeNs ||
+		populated.Inode != wantMeta.Inode || populated.Device != wantMeta.Device {
+		t.Errorf("expected populated stat tuple to match file: got=%+v want=%+v", populated, wantMeta)
+	}
+
+	chunksAfterSecond := mustChunkIDsForFile(t, db, "docs/intro.md")
+	if !reflect.DeepEqual(chunksBefore, chunksAfterSecond) {
+		t.Errorf("chunk IDs should stay unchanged after legacy row hash-match: before=%v after=%v", chunksBefore, chunksAfterSecond)
+	}
+
+	// Third sync: now has usable metadata and takes the stat fast path.
+	res3, err := SyncCollection(proj, "default", nil, SyncOptions{Prune: true, Concurrency: 1})
+	if err != nil {
+		t.Fatalf("third SyncCollection failed: %v", err)
+	}
+	if res3.Unchanged != 1 || res3.Modified != 0 || res3.Added != 0 {
+		t.Errorf("expected 1 unchanged on third sync (stat path), got %+v", res3)
+	}
+
+	chunksAfterThird := mustChunkIDsForFile(t, db, "docs/intro.md")
+	if !reflect.DeepEqual(chunksBefore, chunksAfterThird) {
+		t.Errorf("chunk IDs changed on third sync: before=%v after=%v", chunksBefore, chunksAfterThird)
+	}
+}
+
 // helpers
+
+func setupSingleFileSyncProject(t *testing.T, relPath, content string) (*project.Project, *project.FTSDatabase, string) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".grokdocs"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, root, relPath, content)
+
+	proj, err := project.NewProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj.Config = &config.Config{
+		Collections: map[string]config.CollectionConfig{
+			"default": {
+				Path:    "docs",
+				Parsers: map[string]string{".md": "markdown"},
+			},
+		},
+	}
+
+	db, err := proj.OpenFTS()
+	if err != nil {
+		t.Fatalf("OpenFTS failed: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	return proj, db, filepath.Join(root, relPath)
+}
+
+func mustChunkIDsForFile(t *testing.T, db *project.FTSDatabase, relPath string) []int64 {
+	t.Helper()
+	rec, err := db.GetFile(relPath)
+	if err != nil {
+		t.Fatalf("GetFile(%q) failed: %v", relPath, err)
+	}
+	ids, err := db.GetChunkIDsByFileID(rec.ID)
+	if err != nil {
+		t.Fatalf("GetChunkIDsByFileID(%d) failed: %v", rec.ID, err)
+	}
+	return ids
+}
+
+func mustStatTuple(t *testing.T, absPath string) (os.FileInfo, statMetadata) {
+	t.Helper()
+	info, err := os.Stat(absPath)
+	if err != nil {
+		t.Fatalf("os.Stat(%q) failed: %v", absPath, err)
+	}
+	meta, ok := extractStatMetadata(info)
+	if !ok {
+		t.Skip("platform does not provide stat metadata")
+	}
+	return info, meta
+}
 
 func collectWalkResultsWithFilter(t *testing.T, root string, filter *fileFilter) []WalkResult {
 	t.Helper()

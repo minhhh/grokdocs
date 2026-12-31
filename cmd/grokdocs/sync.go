@@ -20,6 +20,7 @@ import (
 		syncCollection  string
 		syncNoPrune     bool
 		syncConcurrency int
+		syncVerify      bool
 	)
 
 func runSyncPreRun() error {
@@ -111,7 +112,11 @@ func runSync(startDir string) error {
 			}
 		}()
 
-		result, err := ingest.SyncCollection(proj, coll, progress, !syncNoPrune, syncConcurrency)
+		result, err := ingest.SyncCollection(proj, coll, progress, ingest.SyncOptions{
+			Prune:       !syncNoPrune,
+			Concurrency: syncConcurrency,
+			Verify:      syncVerify,
+		})
 		progress.Close()
 		wg.Wait()
 
@@ -152,5 +157,6 @@ func init() {
 	syncCmd.Flags().StringVarP(&syncCollection, "collection", "c", "", "Synchronize only the specified collection")
 	syncCmd.Flags().BoolVar(&syncNoPrune, "no-prune", false, "Keep orphaned file records (files deleted from disk since last sync)")
 	syncCmd.Flags().IntVar(&syncConcurrency, "concurrency", 1, "Number of files to process concurrently")
+	syncCmd.Flags().BoolVar(&syncVerify, "verify", false, "Ignore stored stat metadata and hash every discovered file")
 	rootCmd.AddCommand(syncCmd)
 }

@@ -114,6 +114,13 @@ type SyncProgress struct {
 	TotalFiles     int
 }
 
+// SyncOptions configures SyncCollection behavior.
+type SyncOptions struct {
+	Prune       bool
+	Concurrency int
+	Verify      bool
+}
+
 // SyncResult contains the final tallies from a SyncCollection run.
 type SyncResult struct {
 	Unchanged int
@@ -215,7 +222,7 @@ func walkFiles(ctx context.Context, collectionRoot string, filter *fileFilter) <
 	return ch
 }
 
-func SyncCollection(proj *project.Project, collectionName string, progress *util.GuardedChan[SyncProgress], prune bool, concurrency int) (SyncResult, error) {
+func SyncCollection(proj *project.Project, collectionName string, progress *util.GuardedChan[SyncProgress], opts SyncOptions) (SyncResult, error) {
 	cfg, ok := proj.Config.Collections[collectionName]
 	if !ok {
 		util.Logger.Error().Str("collection", collectionName).Msg("collection not found in config")
@@ -273,7 +280,7 @@ func SyncCollection(proj *project.Project, collectionName string, progress *util
 	})
 
 	// Workers: process files from queue
-	numWorkers := concurrency
+	numWorkers := opts.Concurrency
 	if numWorkers < 1 {
 		numWorkers = 1
 	}
@@ -306,7 +313,7 @@ func SyncCollection(proj *project.Project, collectionName string, progress *util
 				seenFiles[relPath] = true
 				seenMu.Unlock()
 
-				state, hash, _, err := ingestFile(db, relPath, wr.AbsPath, collectionName, parserName, proj.Config)
+				state, hash, _, err := ingestFile(db, relPath, wr.AbsPath, collectionName, parserName, proj.Config, opts.Verify)
 				if err != nil {
 					return err
 				}
@@ -342,7 +349,7 @@ func SyncCollection(proj *project.Project, collectionName string, progress *util
 		return SyncResult{}, err
 	}
 
-	if prune {
+	if opts.Prune {
 		var deleteIDs []int64
 		var deletedChunkIDs []int64
 
@@ -413,7 +420,7 @@ func SyncCollection(proj *project.Project, collectionName string, progress *util
 	return result, nil
 }
 
-func ingestFile(db *project.FTSDatabase, relPath string, absPath string, collectionName string, parserName string, cfg *config.Config) (FileState, string, []*project.ChunkRecord, error) {
+func ingestFile(db *project.FTSDatabase, relPath string, absPath string, collectionName string, parserName string, cfg *config.Config, verify bool) (FileState, string, []*project.ChunkRecord, error) {
 	info, err := os.Stat(absPath)
 	if err != nil {
 		util.Logger.Error().Err(err).Str("path", absPath).Msg("failed to stat file")
@@ -422,11 +429,47 @@ func ingestFile(db *project.FTSDatabase, relPath string, absPath string, collect
 
 	size := info.Size()
 	mtime := info.ModTime().Unix()
+	meta, metaOK := extractStatMetadata(info)
+
+	fileRecord, err := db.GetFile(relPath)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			// Only sql.ErrNoRows is expected here; it means the file is new.
+			fileRecord = nil
+		} else {
+			// Any other error means something is wrong with the database, so abort sync.
+			util.Logger.Error().Err(err).Str("path", relPath).Msg("failed to query file")
+			return FileUnchanged, "", nil, err
+		}
+	} else if !verify && metaOK && hasUsableStatMetadata(fileRecord) && meta.matches(fileRecord, size) {
+		util.Logger.Debug().Str("path", relPath).Msg("Skipping file (stat metadata matches)")
+		return FileUnchanged, fileRecord.ContentHash, nil, nil
+	}
 
 	hash, err := computeSHA256(absPath)
 	if err != nil {
 		util.Logger.Error().Err(err).Str("path", absPath).Msg("failed to compute hash")
 		return FileUnchanged, "", nil, err
+	}
+
+	if fileRecord != nil && fileRecord.ContentHash == hash {
+		util.Logger.Debug().Str("path", relPath).Msg("Skipping file (hash matches)")
+		metadataUnchanged := fileRecord.Size == size &&
+			fileRecord.ModifiedAt == mtime &&
+			(!metaOK || (hasUsableStatMetadata(fileRecord) && meta.matches(fileRecord, size)))
+		if !metadataUnchanged {
+			fileRecord.Size = size
+			fileRecord.ModifiedAt = mtime
+			fileRecord.MtimeNs = meta.MtimeNs
+			fileRecord.CtimeNs = meta.CtimeNs
+			fileRecord.Inode = meta.Inode
+			fileRecord.Device = meta.Device
+			if err := db.SaveFile(fileRecord); err != nil {
+				util.Logger.Error().Err(err).Str("path", relPath).Msg("failed to update file metadata")
+				return FileUnchanged, "", nil, err
+			}
+		}
+		return FileUnchanged, hash, nil, nil
 	}
 
 	contentBytes, err := os.ReadFile(absPath)
@@ -437,42 +480,30 @@ func ingestFile(db *project.FTSDatabase, relPath string, absPath string, collect
 	content := string(contentBytes)
 
 	fileState := FileModified
-
-	fileRecord, err := db.GetFile(relPath)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			fileState = FileAdded
-			fileRecord = &project.FileRecord{
-				FilePath:    relPath,
-				Filename:    filepath.Base(relPath),
-				Size:        size,
-				ModifiedAt:  mtime,
-				ContentHash: hash,
-			}
-			if err := db.SaveFile(fileRecord); err != nil {
-				util.Logger.Error().Err(err).Str("path", relPath).Msg("failed to save file")
-				return FileUnchanged, "", nil, err
-			}
-		} else {
-			util.Logger.Error().Err(err).Str("path", relPath).Msg("failed to query file")
+	if fileRecord == nil {
+		fileState = FileAdded
+		fileRecord = &project.FileRecord{
+			FilePath:    relPath,
+			Filename:    filepath.Base(relPath),
+			Size:        size,
+			ModifiedAt:  mtime,
+			MtimeNs:     meta.MtimeNs,
+			CtimeNs:     meta.CtimeNs,
+			Inode:       meta.Inode,
+			Device:      meta.Device,
+			ContentHash: hash,
+		}
+		if err := db.SaveFile(fileRecord); err != nil {
+			util.Logger.Error().Err(err).Str("path", relPath).Msg("failed to save file")
 			return FileUnchanged, "", nil, err
 		}
 	} else {
-		if fileRecord.ModifiedAt == mtime {
-			util.Logger.Debug().Str("path", relPath).Msg("Skipping file (mtime matches)")
-			return FileUnchanged, hash, nil, nil
-		}
-		if fileRecord.ContentHash == hash {
-			util.Logger.Debug().Str("path", relPath).Msg("Skipping file (hash matches)")
-			fileRecord.ModifiedAt = mtime
-			if err := db.SaveFile(fileRecord); err != nil {
-				util.Logger.Error().Err(err).Str("path", relPath).Msg("failed to update modified time")
-				return FileUnchanged, "", nil, err
-			}
-			return FileUnchanged, hash, nil, nil
-		}
 		fileRecord.Size = size
 		fileRecord.ModifiedAt = mtime
+		fileRecord.MtimeNs = meta.MtimeNs
+		fileRecord.CtimeNs = meta.CtimeNs
+		fileRecord.Inode = meta.Inode
+		fileRecord.Device = meta.Device
 		fileRecord.ContentHash = hash
 		if err := db.SaveFile(fileRecord); err != nil {
 			util.Logger.Error().Err(err).Str("path", relPath).Msg("failed to update file")
