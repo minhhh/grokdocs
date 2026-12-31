@@ -433,11 +433,14 @@ func ingestFile(db *project.FTSDatabase, relPath string, absPath string, collect
 
 	fileRecord, err := db.GetFile(relPath)
 	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
+			// Only sql.ErrNoRows is expected here; it means the file is new.
+			fileRecord = nil
+		} else {
+			// Any other error means something is wrong with the database, so abort sync.
 			util.Logger.Error().Err(err).Str("path", relPath).Msg("failed to query file")
 			return FileUnchanged, "", nil, err
 		}
-		fileRecord = nil
 	} else if !verify && metaOK && hasUsableStatMetadata(fileRecord) && meta.matches(fileRecord, size) {
 		util.Logger.Debug().Str("path", relPath).Msg("Skipping file (stat metadata matches)")
 		return FileUnchanged, fileRecord.ContentHash, nil, nil
