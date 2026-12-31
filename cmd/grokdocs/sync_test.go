@@ -99,10 +99,37 @@ func TestRunSync_NonExistentRoot(t *testing.T) {
 	syncCollection = ""
 	syncAll = false
 	syncConcurrency = 1
+	syncVerify = false
 
 	err := runSync("/nonexistent/path")
 	if err == nil {
 		t.Fatal("expected error for nonexistent root")
+	}
+}
+
+func TestSyncCmd_VerifyFlagDefault(t *testing.T) {
+	flag := syncCmd.Flags().Lookup("verify")
+	if flag == nil {
+		t.Fatal("expected --verify flag to be registered on syncCmd")
+	}
+	if flag.DefValue != "false" {
+		t.Errorf("expected --verify default 'false', got %q", flag.DefValue)
+	}
+}
+
+func TestRunSync_Verify(t *testing.T) {
+	root := t.TempDir()
+	createSyncableFile(t, root)
+
+	syncCollection = ""
+	syncAll = false
+	syncConcurrency = 1
+	syncNoPrune = false
+	syncVerify = true
+	t.Cleanup(func() { syncVerify = false })
+
+	if err := runSync(root); err != nil {
+		t.Fatalf("runSync --verify failed: %v", err)
 	}
 }
 

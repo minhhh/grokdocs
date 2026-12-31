@@ -23,8 +23,13 @@ keyword and similarity search.
   auto-included and 20+ patterns auto-excluded by default.
 - **Intelligent Chunking**: Section-aware markdown chunker (4-tier split
   strategy) and AST-based chunking via `gomantics/chunkx` for 30+ languages.
-- **Incremental Sync**: Tracks mtime + SHA-256 content hash per file.
-  Only re-chunks and re-embeds files that have actually changed.
+- **Incremental Sync**: Uses a filesystem stat metadata fast path (`size`,
+  `mtime_ns`, `ctime_ns`, `inode`, `device`) to skip unchanged files without
+  reading them, falling back to SHA-256 content hashing when metadata differs.
+  Only re-chunks and re-embeds files whose content actually changed. Pass
+  `--verify` to bypass the stat gate and hash every file (useful after tools
+  that preserve timestamps or when files may have changed without a metadata
+  change).
 - **File Filtering similar to tsconfig**: `files` (explicit, exclude-proof),
   `include` (glob whitelist), `exclude` (glob blacklist) — with `**`
   recursive matching and basename vs full-path semantics.
@@ -246,6 +251,7 @@ Scan folders and synchronize files into SQLite and the FAISS index.
 | `-c, --collection <name>` | `string` | `""` | Synchronize only the specified collection |
 | `--no-prune` | `bool` | `false` | Keep orphaned file records (files deleted since last sync) |
 | `--concurrency <n>` | `int` | `1` | Number of files to process concurrently |
+| `--verify` | `bool` | `false` | Ignore stored stat metadata and hash every discovered file (use after tools that preserve timestamps or when files may have changed without a metadata change); unchanged hashes still keep existing chunks |
 
 ### `grokdocs embed`
 

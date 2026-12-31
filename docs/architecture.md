@@ -56,15 +56,15 @@ Source files on disk
 - **Section tracking**: Markdown headers are parsed and each chunk is tagged with the most recent header's `SectionNum` and `SectionTitle`.
 
 ### `internal/ingest/` — File Traversal & Ingestion
-- **`SyncCollection()`**: Orchestrates ingestion — walks files, diffs against the DB (mtime/hash), processes new/changed files concurrently, optionally prunes deleted files and their chunks.
-- **`ingestFile()`**: Per-file pipeline — stat -> hash -> read -> parse -> save chunks. Uses content hashing for change detection to avoid re-indexing unchanged files.
+- **`SyncCollection()`**: Orchestrates ingestion via `SyncOptions` (`Prune`, `Concurrency`, `Verify`) — walks files, diffs against the DB (stat metadata tuple with SHA-256 fallback), processes new/changed files concurrently, optionally prunes deleted files and their chunks.
+- **`ingestFile()`**: Per-file pipeline — `os.Stat` -> `db.GetFile` -> stat-tuple fast path (`size`, `mtime_ns`, `ctime_ns`, `inode`, `device`; bypassed when `Verify` is set) -> SHA-256 fallback -> `os.ReadFile` + parse + save chunks only on new or hash-changed files.
 - **File filtering**: Configurable include/exclude lists with `**` (double-star) glob support. Directory-walking optimization via `onlyIncludedFolders`. Sensible defaults for common documentation and source code extensions.
 
 ### `internal/embed/` (build tag: `onnx`) — Embedding
 - Singleton `Embedder` with lazy initialization. ONNX inference pipeline: tokenize (custom SentencePiece Unigram) -> model forward pass -> mean pooling -> L2 normalization -> output vector.
 
 ### `internal/project/` — Storage & Project Lifecycle
-- **SQLite/FTS5** (`fts.go`): Schema with 4 tables (`files`, `documents`, `chunks`, `chunk_vectors`) + FTS5 virtual table with auto-sync triggers. CRUD operations for all entities, batch chunk saving, FTS5 BM25 search with snippet generation.
+- **SQLite/FTS5** (`fts.go`): Schema with 4 tables (`files` with stat metadata tuple `size`, `modified_at`, `mtime_ns`, `ctime_ns`, `inode`, `device`, and `content_hash`; `documents`; `chunks`; `chunk_vectors`) + FTS5 virtual table with auto-sync triggers. CRUD operations for all entities, idempotent schema migrations, batch chunk saving, FTS5 BM25 search with snippet generation.
 - **FAISS** (`vector.go`): In-memory index persisted to disk. Per-collection index files. Supports add, search, remove, and save operations.
 - **Project discovery**: Walks up parent directories to find `.grokdocs/` marker, falls back to start directory.
 

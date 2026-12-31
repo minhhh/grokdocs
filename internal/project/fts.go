@@ -2,6 +2,7 @@ package project
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -25,6 +26,10 @@ const (
 			filename TEXT NOT NULL,
 			size INTEGER NOT NULL,
 			modified_at INTEGER NOT NULL,
+			mtime_ns INTEGER NOT NULL DEFAULT 0,
+			ctime_ns INTEGER NOT NULL DEFAULT 0,
+			inode INTEGER NOT NULL DEFAULT 0,
+			device INTEGER NOT NULL DEFAULT 0,
 			content_hash TEXT NOT NULL
 		);
 		CREATE TABLE IF NOT EXISTS documents (
@@ -79,7 +84,11 @@ type FileRecord struct {
 	FilePath    string
 	Filename    string
 	Size        int64
-	ModifiedAt  int64 // Unix timestamp
+	ModifiedAt  int64 // Unix timestamp (seconds)
+	MtimeNs     int64
+	CtimeNs     int64
+	Inode       int64
+	Device      int64
 	ContentHash string
 }
 
@@ -170,6 +179,65 @@ func (fts *FTSDatabase) InitSchema() error {
 		util.Logger.Error().Err(err).Str("query", createAllTablesSQL).Msg("failed to execute schema")
 		return err
 	}
+	if err := fts.migrateFilesTable(); err != nil {
+		util.Logger.Error().Err(err).Msg("failed to migrate files table")
+		return err
+	}
+	return nil
+}
+
+type columnMigration struct {
+	name       string
+	definition string
+}
+
+var fileStatColumns = []columnMigration{
+	{name: "mtime_ns", definition: "INTEGER NOT NULL DEFAULT 0"},
+	{name: "ctime_ns", definition: "INTEGER NOT NULL DEFAULT 0"},
+	{name: "inode", definition: "INTEGER NOT NULL DEFAULT 0"},
+	{name: "device", definition: "INTEGER NOT NULL DEFAULT 0"},
+}
+
+// migrateFilesTable adds stat metadata columns to existing files tables.
+// Caller must hold fts.mu.
+func (fts *FTSDatabase) migrateFilesTable() error {
+	rows, err := fts.db.Query("PRAGMA table_info(files);")
+	if err != nil {
+		return fmt.Errorf("query files table info: %w", err)
+	}
+	defer rows.Close()
+
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			colType    string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
+			return fmt.Errorf("scan files table info: %w", err)
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate files table info: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close files table info rows: %w", err)
+	}
+
+	for _, col := range fileStatColumns {
+		if existing[col.name] {
+			continue
+		}
+		stmt := fmt.Sprintf("ALTER TABLE files ADD COLUMN %s %s;", col.name, col.definition)
+		if _, err := fts.db.Exec(stmt); err != nil {
+			return fmt.Errorf("add column %s to files: %w", col.name, err)
+		}
+	}
 	return nil
 }
 
@@ -178,10 +246,14 @@ func (fts *FTSDatabase) GetFile(filePath string) (*FileRecord, error) {
 	fts.mu.Lock()
 	defer fts.mu.Unlock()
 	row := fts.db.QueryRow(`
-		SELECT id, file_path, filename, size, modified_at, content_hash
+		SELECT id, file_path, filename, size, modified_at, mtime_ns, ctime_ns, inode, device, content_hash
 		FROM files WHERE file_path = ?`, filePath)
 	var record FileRecord
-	if err := row.Scan(&record.ID, &record.FilePath, &record.Filename, &record.Size, &record.ModifiedAt, &record.ContentHash); err != nil {
+	if err := row.Scan(
+		&record.ID, &record.FilePath, &record.Filename, &record.Size,
+		&record.ModifiedAt, &record.MtimeNs, &record.CtimeNs, &record.Inode, &record.Device,
+		&record.ContentHash,
+	); err != nil {
 		return nil, err
 	}
 	return &record, nil
@@ -193,9 +265,10 @@ func (fts *FTSDatabase) SaveFile(file *FileRecord) error {
 	defer fts.mu.Unlock()
 	if file.ID == 0 {
 		result, err := fts.db.Exec(`
-			INSERT INTO files (file_path, filename, size, modified_at, content_hash)
-			VALUES (?, ?, ?, ?, ?)`,
-			file.FilePath, file.Filename, file.Size, file.ModifiedAt, file.ContentHash)
+			INSERT INTO files (file_path, filename, size, modified_at, mtime_ns, ctime_ns, inode, device, content_hash)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			file.FilePath, file.Filename, file.Size, file.ModifiedAt,
+			file.MtimeNs, file.CtimeNs, file.Inode, file.Device, file.ContentHash)
 		if err != nil {
 			return err
 		}
@@ -207,9 +280,10 @@ func (fts *FTSDatabase) SaveFile(file *FileRecord) error {
 	} else {
 		_, err := fts.db.Exec(`
 			UPDATE files
-			SET file_path = ?, filename = ?, size = ?, modified_at = ?, content_hash = ?
+			SET file_path = ?, filename = ?, size = ?, modified_at = ?, mtime_ns = ?, ctime_ns = ?, inode = ?, device = ?, content_hash = ?
 			WHERE id = ?`,
-			file.FilePath, file.Filename, file.Size, file.ModifiedAt, file.ContentHash, file.ID)
+			file.FilePath, file.Filename, file.Size, file.ModifiedAt,
+			file.MtimeNs, file.CtimeNs, file.Inode, file.Device, file.ContentHash, file.ID)
 		if err != nil {
 			return err
 		}
