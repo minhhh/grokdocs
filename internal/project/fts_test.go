@@ -3,6 +3,7 @@ package project
 import (
 	"database/sql"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -760,6 +761,78 @@ func TestInitSchema_Idempotent(t *testing.T) {
 	}
 	if err := db.InitSchema(); err != nil {
 		t.Fatalf("second InitSchema failed: %v", err)
+	}
+}
+
+func TestInitSchema_ConcurrentLegacyMigration(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "concurrent-legacy.db")
+	dsn := "file:" + dbPath + "?_busy_timeout=5000"
+
+	db1, err := OpenFTSDatabase(dsn)
+	if err != nil {
+		t.Fatalf("OpenFTSDatabase db1 failed: %v", err)
+	}
+	t.Cleanup(func() { db1.Close() })
+
+	db2, err := OpenFTSDatabase(dsn)
+	if err != nil {
+		t.Fatalf("OpenFTSDatabase db2 failed: %v", err)
+	}
+	t.Cleanup(func() { db2.Close() })
+
+	_, err = db1.DB().Exec(`
+		CREATE TABLE files (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			file_path TEXT UNIQUE NOT NULL,
+			filename TEXT NOT NULL,
+			size INTEGER NOT NULL,
+			modified_at INTEGER NOT NULL,
+			content_hash TEXT NOT NULL
+		);
+		INSERT INTO files (file_path, filename, size, modified_at, content_hash)
+		VALUES ('docs/legacy.md', 'legacy.md', 42, 1700000000, 'abc123');
+	`)
+	if err != nil {
+		t.Fatalf("setup legacy schema failed: %v", err)
+	}
+
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for _, db := range []*FTSDatabase{db1, db2} {
+		wg.Add(1)
+		go func(d *FTSDatabase) {
+			defer wg.Done()
+			<-start
+			errs <- d.InitSchema()
+		}(db)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent InitSchema failed: %v", err)
+		}
+	}
+
+	cols := filesTableColumns(t, db1)
+	for _, want := range []string{"mtime_ns", "ctime_ns", "inode", "device"} {
+		if !cols[want] {
+			t.Errorf("expected migrated column %q in files table", want)
+		}
+	}
+
+	got, err := db2.GetFile("docs/legacy.md")
+	if err != nil {
+		t.Fatalf("GetFile after concurrent migration failed: %v", err)
+	}
+	if got.Filename != "legacy.md" || got.Size != 42 || got.ModifiedAt != 1700000000 || got.ContentHash != "abc123" {
+		t.Errorf("existing row data changed after concurrent migration: %+v", got)
+	}
+	if got.MtimeNs != 0 || got.CtimeNs != 0 || got.Inode != 0 || got.Device != 0 {
+		t.Errorf("expected zero defaults for migrated stat columns, got %+v", got)
 	}
 }
 

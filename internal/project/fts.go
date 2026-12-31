@@ -198,12 +198,12 @@ var fileStatColumns = []columnMigration{
 	{name: "device", definition: "INTEGER NOT NULL DEFAULT 0"},
 }
 
-// migrateFilesTable adds stat metadata columns to existing files tables.
+// filesTableColumnNames returns the current column names for the files table.
 // Caller must hold fts.mu.
-func (fts *FTSDatabase) migrateFilesTable() error {
+func (fts *FTSDatabase) filesTableColumnNames() (map[string]bool, error) {
 	rows, err := fts.db.Query("PRAGMA table_info(files);")
 	if err != nil {
-		return fmt.Errorf("query files table info: %w", err)
+		return nil, fmt.Errorf("query files table info: %w", err)
 	}
 	defer rows.Close()
 
@@ -218,15 +218,25 @@ func (fts *FTSDatabase) migrateFilesTable() error {
 			pk         int
 		)
 		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
-			return fmt.Errorf("scan files table info: %w", err)
+			return nil, fmt.Errorf("scan files table info: %w", err)
 		}
 		existing[name] = true
 	}
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate files table info: %w", err)
+		return nil, fmt.Errorf("iterate files table info: %w", err)
 	}
 	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close files table info rows: %w", err)
+		return nil, fmt.Errorf("close files table info rows: %w", err)
+	}
+	return existing, nil
+}
+
+// migrateFilesTable adds stat metadata columns to existing files tables.
+// Caller must hold fts.mu.
+func (fts *FTSDatabase) migrateFilesTable() error {
+	existing, err := fts.filesTableColumnNames()
+	if err != nil {
+		return err
 	}
 
 	for _, col := range fileStatColumns {
@@ -235,6 +245,12 @@ func (fts *FTSDatabase) migrateFilesTable() error {
 		}
 		stmt := fmt.Sprintf("ALTER TABLE files ADD COLUMN %s %s;", col.name, col.definition)
 		if _, err := fts.db.Exec(stmt); err != nil {
+			// Another opener may have added the column after our initial snapshot.
+			refreshed, refreshErr := fts.filesTableColumnNames()
+			if refreshErr == nil && refreshed[col.name] {
+				existing = refreshed
+				continue
+			}
 			return fmt.Errorf("add column %s to files: %w", col.name, err)
 		}
 	}
